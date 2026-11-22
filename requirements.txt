@@ -11,3 +11,8 @@ numpy>=1.24.0
 pandas>=2.0.0
 tqdm>=4.66.0
 pytest>=8.0.0
+
+# Application & Document Processing
+streamlit>=1.35.0
+pypdf>=4.0.0
+

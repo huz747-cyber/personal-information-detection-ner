@@ -1,5 +1,5 @@
 """
-Inference script for Personal Information Detection using Pretrained DistilBERT.
+Inference script for Personal Information Detection using Pretrained/Fine-Tuned Multilingual DistilBERT.
 
 Usage Examples:
     # 1. Run the built-in sample tests:
@@ -11,19 +11,39 @@ Usage Examples:
     # 3. Redact sensitive entities from text:
     python src/predict.py --text "Jane Doe moved to Chicago to join Microsoft." --redact
 
-    # 4. Interactive mode:
+    # 4. Selective redaction by entity categories:
+    python src/predict.py --text "Ahmad (950315-10-5231) works at Petaling Jaya." --redact --categories PERSON,MYKAD
+
+    # 5. Export JSON audit log:
+    python src/predict.py --text "Siti call +6012-345 6789" --export-json audit.json
+
+    # 6. Analyze a TXT or PDF document:
+    python src/predict.py --file document.pdf --redact
+
+    # 7. Use INT8 dynamically quantized model:
+    python src/predict.py --model-type int8 --text "Dinesh s/o Anand met Priya in George Town."
+
+    # 8. Interactive mode:
     python src/predict.py --interactive
 """
 
 import argparse
+import json
+from datetime import datetime, timezone
+from pathlib import Path
 import sys
-from typing import List
+from typing import Any, Dict, List, Optional, Set
 
 # Allow direct script execution from repository root or src folder
 try:
-    from entity_extractor import PersonalInformationDetector
+    from entity_extractor import PersonalInformationDetector, create_detector
 except ImportError:
-    from src.entity_extractor import PersonalInformationDetector
+    from src.entity_extractor import PersonalInformationDetector, create_detector
+
+try:
+    from document_parser import parse_document
+except ImportError:
+    from src.document_parser import parse_document
 
 
 # Representative test sentences covering Western and Malaysian contexts (synthetic identities)
@@ -41,7 +61,11 @@ SAMPLE_SENTENCES: List[str] = [
 ]
 
 
-def run_benchmark_tests(detector: PersonalInformationDetector) -> None:
+def run_benchmark_tests(
+    detector: PersonalInformationDetector,
+    placeholder_format: str = "[{label}]",
+    target_labels: Optional[Set[str]] = None,
+) -> None:
     """Executes prediction across curated sample sentences to verify detection."""
     print("\n" + "=" * 70)
     print("RUNNING PROTOTYPE PREDICTION ON SAMPLE SENTENCES")
@@ -54,11 +78,20 @@ def run_benchmark_tests(detector: PersonalInformationDetector) -> None:
         print(report)
 
         # Also demonstrate redaction
-        redacted = detector.redact(sentence)
+        redacted = detector.redact(
+            sentence,
+            placeholder_format=placeholder_format,
+            entities=entities,
+            target_labels=target_labels,
+        )
         print(f"Redacted version: \"{redacted}\"\n")
 
 
-def run_interactive_mode(detector: PersonalInformationDetector) -> None:
+def run_interactive_mode(
+    detector: PersonalInformationDetector,
+    placeholder_format: str = "[{label}]",
+    target_labels: Optional[Set[str]] = None,
+) -> None:
     """Runs a read-eval-print loop for users to test their own sentences."""
     print("\n" + "=" * 70)
     print("INTERACTIVE NER DETECTION MODE (type 'exit' or 'quit' to stop)")
@@ -76,16 +109,41 @@ def run_interactive_mode(detector: PersonalInformationDetector) -> None:
             entities = detector.detect(user_input)
             print()
             print(detector.format_report(user_input, entities))
-            print(f"Redacted text: \"{detector.redact(user_input)}\"\n")
+            redacted = detector.redact(
+                user_input,
+                placeholder_format=placeholder_format,
+                entities=entities,
+                target_labels=target_labels,
+            )
+            print(f"Redacted text: \"{redacted}\"\n")
         except (KeyboardInterrupt, EOFError):
             print("\nExiting interactive mode.")
             break
 
 
+def export_audit_json(
+    output_path: str,
+    records: List[Dict[str, Any]],
+    model_info: Dict[str, Any],
+) -> None:
+    """Exports structured audit log JSON with timestamp, detections, and metadata."""
+    payload = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "model_metadata": model_info,
+        "total_records": len(records),
+        "results": records,
+    }
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    print(f"\n[Audit Log] Successfully exported detection results to '{output_path}'.")
+
+
 def main() -> None:
     """Entrypoint parsing CLI arguments and executing inference."""
     parser = argparse.ArgumentParser(
-        description="Detect Personal Information (PERSON, ORGANIZATION, LOCATION) using DistilBERT NER."
+        description="Detect Personal Information (PERSON, ORGANIZATION, LOCATION, MYKAD, PHONE, POSTCODE) using DistilBERT NER."
     )
     parser.add_argument(
         "--text",
@@ -97,7 +155,7 @@ def main() -> None:
         "--file",
         type=str,
         default=None,
-        help="Path to a text file containing sentences to analyze.",
+        help="Path to a text (.txt) or PDF (.pdf) file containing text to analyze.",
     )
     parser.add_argument(
         "--threshold",
@@ -118,8 +176,33 @@ def main() -> None:
     parser.add_argument(
         "--model",
         type=str,
-        default="dslim/distilbert-NER",
-        help="Hugging Face model repository ID (default: 'dslim/distilbert-NER').",
+        default="auto",
+        help="Hugging Face model repository ID or local checkpoint path (default: 'auto' -> Phase 6 fine-tuned model).",
+    )
+    parser.add_argument(
+        "--model-type",
+        type=str,
+        choices=["fp32", "int8"],
+        default="fp32",
+        help="Model quantization format: 'fp32' (default) or 'int8' (CPU dynamic quantization).",
+    )
+    parser.add_argument(
+        "--categories",
+        type=str,
+        default=None,
+        help="Comma-separated entity categories for selective redaction (e.g. 'PERSON,MYKAD').",
+    )
+    parser.add_argument(
+        "--mask",
+        type=str,
+        default="[{label}]",
+        help="Placeholder mask format for redaction (e.g. '[{label}]', '***', '████████').",
+    )
+    parser.add_argument(
+        "--export-json",
+        type=str,
+        default=None,
+        help="File path to export detection and redaction audit log in JSON format.",
     )
     parser.add_argument(
         "--no-stitching",
@@ -139,9 +222,18 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Initialize the detector
-    detector = PersonalInformationDetector(
-        model_name=args.model,
+    # Parse target categories if provided
+    target_labels: Optional[Set[str]] = None
+    if args.categories:
+        target_labels = {c.strip().upper() for c in args.categories.split(",") if c.strip()}
+
+    # Resolve model path
+    model_path = None if args.model == "auto" else args.model
+
+    # Initialize the detector via factory
+    detector = create_detector(
+        model_type=args.model_type,
+        model_path=model_path,
         confidence_threshold=args.threshold,
         enable_patronymic_stitching=not args.no_stitching,
         enable_hybrid=not args.no_hybrid,
@@ -150,25 +242,71 @@ def main() -> None:
 
     # 1. Interactive session
     if args.interactive:
-        run_interactive_mode(detector)
+        run_interactive_mode(
+            detector,
+            placeholder_format=args.mask,
+            target_labels=target_labels,
+        )
         return
 
-    # 2. File input
+    # 2. File input (.txt or .pdf)
     if args.file:
-        try:
-            with open(args.file, "r", encoding="utf-8") as f:
-                lines = [line.strip() for line in f if line.strip()]
-        except Exception as e:
-            print(f"Error reading file '{args.file}': {e}", file=sys.stderr)
+        file_path = Path(args.file)
+        if not file_path.exists():
+            print(f"Error: File '{args.file}' does not exist.", file=sys.stderr)
             sys.exit(1)
 
-        print(f"\nAnalyzing {len(lines)} sentence(s) from '{args.file}':\n")
-        for sentence in lines:
-            entities = detector.detect(sentence)
-            print(detector.format_report(sentence, entities))
+        parse_result = parse_document(file_path)
+        if not parse_result.success:
+            print(f"Error parsing document '{args.file}': {parse_result.error}", file=sys.stderr)
+            sys.exit(1)
+
+        text = parse_result.text
+        if not text.strip():
+            print(f"Warning: Document '{args.file}' contains no readable text.", file=sys.stderr)
+            sys.exit(0)
+
+        # Split into paragraphs or sentences for report display
+        paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+        if not paragraphs:
+            paragraphs = [text.strip()]
+
+        print(f"\nAnalyzing {len(paragraphs)} paragraph(s) from '{args.file}' ({parse_result.metadata}):\n")
+        audit_records = []
+
+        for p_idx, para in enumerate(paragraphs, 1):
+            entities = detector.detect(para)
+            print(f"--- Paragraph #{p_idx} ---")
+            print(detector.format_report(para, entities))
+            redacted = detector.redact(
+                para,
+                placeholder_format=args.mask,
+                entities=entities,
+                target_labels=target_labels,
+            )
             if args.redact:
-                print(f"Redacted: \"{detector.redact(sentence)}\"")
+                print(f"Redacted: \"{redacted}\"")
             print()
+
+            if args.export_json:
+                audit_records.append({
+                    "paragraph_index": p_idx,
+                    "input_text": para,
+                    "entities": entities,
+                    "redacted_text": redacted,
+                })
+
+        if args.export_json:
+            export_audit_json(
+                args.export_json,
+                audit_records,
+                {
+                    "model_type": args.model_type,
+                    "source_file": str(file_path),
+                    "file_metadata": parse_result.metadata,
+                    "confidence_threshold": args.threshold,
+                },
+            )
         return
 
     # 3. Direct text argument
@@ -176,13 +314,37 @@ def main() -> None:
         entities = detector.detect(args.text)
         print()
         print(detector.format_report(args.text, entities))
+        redacted = detector.redact(
+            args.text,
+            placeholder_format=args.mask,
+            entities=entities,
+            target_labels=target_labels,
+        )
         if args.redact:
-            print(f"Redacted: \"{detector.redact(args.text)}\"")
+            print(f"Redacted: \"{redacted}\"")
         print()
+
+        if args.export_json:
+            export_audit_json(
+                args.export_json,
+                [{
+                    "input_text": args.text,
+                    "entities": entities,
+                    "redacted_text": redacted,
+                }],
+                {
+                    "model_type": args.model_type,
+                    "confidence_threshold": args.threshold,
+                },
+            )
         return
 
     # 4. Default: run built-in test sentences
-    run_benchmark_tests(detector)
+    run_benchmark_tests(
+        detector,
+        placeholder_format=args.mask,
+        target_labels=target_labels,
+    )
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@ within arbitrary text.
 Author: AI/ML Club
 """
 
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
 import torch
 from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
 
@@ -220,23 +221,49 @@ class PersonalInformationDetector:
 
         return final_entities
 
-    def redact(self, text: str, placeholder_format: str = "[{label}]") -> str:
+    def redact(
+        self,
+        text: str,
+        placeholder_format: str = "[{label}]",
+        entities: Optional[List[Dict[str, Any]]] = None,
+        target_labels: Optional[Set[str]] = None,
+    ) -> str:
         """Replaces detected sensitive entities in text with redaction placeholders.
 
         Args:
             text: Original text string containing sensitive personal info.
             placeholder_format: Template for replacement, e.g. '[{label}]' -> '[PERSON]'.
+            entities: Optional pre-computed entity list to avoid redundant inference.
+            target_labels: Optional set of entity categories to selectively redact.
+                If None, all detected entities are redacted.
 
         Returns:
             Redacted string with sensitive entities replaced.
         """
-        entities = self.detect(text)
+        if not text:
+            return text
+
+        if entities is None:
+            entities = self.detect(text)
+
         if not entities:
+            return text
+
+        # Filter by target labels if specified
+        if target_labels is not None:
+            normalized_targets = {lbl.upper() for lbl in target_labels}
+            entities_to_redact = [
+                e for e in entities if e.get("label", "").upper() in normalized_targets
+            ]
+        else:
+            entities_to_redact = list(entities)
+
+        if not entities_to_redact:
             return text
 
         # Sort entities by start position in reverse order so replacement offsets
         # do not invalidate earlier spans.
-        sorted_entities = sorted(entities, key=lambda x: x["start"], reverse=True)
+        sorted_entities = sorted(entities_to_redact, key=lambda x: x["start"], reverse=True)
 
         redacted_chars = list(text)
         for ent in sorted_entities:
@@ -273,3 +300,66 @@ class PersonalInformationDetector:
 
         lines.append("-" * 70)
         return "\n".join(lines)
+
+
+def create_detector(
+    model_type: str = "fp32",
+    model_path: Optional[str] = None,
+    confidence_threshold: float = 0.50,
+    enable_patronymic_stitching: bool = True,
+    enable_hybrid: bool = True,
+    include_structured_pii: bool = True,
+    confidence_thresholds: Optional[Dict[str, float]] = None,
+) -> PersonalInformationDetector:
+    """Factory creating an FP32 or INT8 Malaysian PersonalInformationDetector.
+
+    Args:
+        model_type: 'fp32' (default) or 'int8'.
+        model_path: Explicit path or model repo ID. If None, defaults to local Phase 6 models.
+        confidence_threshold: Minimum detection probability (default: 0.50).
+        enable_patronymic_stitching: Enable Malay/Indian patronymic span stitching.
+        enable_hybrid: Enable Tier 1 deterministic recognizers and gazetteers.
+        include_structured_pii: Enable MyKad, Phone, Postcode extraction.
+        confidence_thresholds: Optional per-category calibrated thresholds for Phase 6 arbitration.
+
+    Returns:
+        Configured PersonalInformationDetector instance.
+    """
+    default_fp32 = Path("models/malaysian_ner_distilbert_multilingual")
+    default_int8 = Path("models/malaysian_ner_distilbert_multilingual_int8")
+
+    if model_type.lower() == "int8":
+        int8_path = Path(model_path) if model_path else default_int8
+        fp32_base = default_fp32 if default_fp32.exists() else Path("dslim/distilbert-NER")
+        try:
+            from quantized_detector import QuantizedPersonalInformationDetector
+        except ImportError:
+            from src.quantized_detector import QuantizedPersonalInformationDetector
+
+        return QuantizedPersonalInformationDetector(
+            model_dir=int8_path,
+            base_model_dir=fp32_base,
+            confidence_threshold=confidence_threshold,
+            enable_patronymic_stitching=enable_patronymic_stitching,
+            enable_hybrid=enable_hybrid,
+            include_structured_pii=include_structured_pii,
+            confidence_thresholds=confidence_thresholds,
+        )
+
+    # FP32 model resolution
+    if model_path:
+        resolved_model = model_path
+    elif default_fp32.exists():
+        resolved_model = str(default_fp32)
+    else:
+        resolved_model = "dslim/distilbert-NER"
+
+    return PersonalInformationDetector(
+        model_name=resolved_model,
+        confidence_threshold=confidence_threshold,
+        enable_patronymic_stitching=enable_patronymic_stitching,
+        enable_hybrid=enable_hybrid,
+        include_structured_pii=include_structured_pii,
+        confidence_thresholds=confidence_thresholds,
+    )
+
