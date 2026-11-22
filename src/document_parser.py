@@ -193,7 +193,8 @@ def parse_pdf(
                     is_success=False,
                     error_message=f"File '{file_source}' does not exist.",
                 )
-            stream = open(p, "rb")
+            with open(p, "rb") as f:
+                stream = BytesIO(f.read())
         elif isinstance(file_source, bytes):
             stream = BytesIO(file_source)
         else:
