@@ -6,7 +6,7 @@ An enterprise-ready Natural Language Processing (NLP) and Named Entity Recogniti
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Transformers-yellow)](https://huggingface.co/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.35+-FF4B4B.svg)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/tests-142%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-157%20passed-brightgreen.svg)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ---
@@ -42,10 +42,12 @@ personal-information-detection-ner/
 ├── app.py                     # Streamlit Interactive Web Application (Phase 7)
 ├── README.md                  # Project documentation & quickstart guide
 ├── requirements.txt           # Core NLP & application dependencies
-├── models/                    # Trained model weights (excluded from Git)
+├── models/                    # Model manifests & checkpoints
+│   ├── manifest.json          # Checkpoint checksum manifest & release metadata
 │   ├── malaysian_ner_distilbert_multilingual/     # FP32 fine-tuned model (Recommended default)
 │   └── malaysian_ner_distilbert_multilingual_int8/ # INT8 CPU dynamic quantized model
 ├── src/
+│   ├── download_weights.py    # Resumable model downloader with SHA-256 verification
 │   ├── entity_extractor.py    # Hybrid coordinator, create_detector factory, and selective redaction
 │   ├── quantized_detector.py  # INT8 CPU PyTorch dynamic quantization inference pipeline
 │   ├── document_parser.py     # TXT and PDF document parser with encoding and error diagnostics
@@ -66,12 +68,13 @@ personal-information-detection-ner/
 │   ├── annotated/             # 1,000-sentence validated Malaysian NER dataset
 │   ├── benchmarks/            # 200-sentence open-vocabulary stress benchmark
 │   └── reports/               # Execution & audit reports across all phases
-└── tests/                     # 142 passing automated tests
+└── tests/                     # 157 passing automated tests
     ├── test_extractor.py          # Core NER extractor tests
     ├── test_malaysian_entities.py # Patronymic stitching tests
     ├── test_hybrid_recognizers.py # Deterministic recognizer tests
     ├── test_phase6_optimisation.py# Confidence arbitration & boundary tests
-    └── test_phase7_application.py # Application, document parser, UI, and CLI tests
+    ├── test_phase7_application.py # Application, document parser, UI, and CLI tests
+    └── test_model_distribution.py # Checkpoint manifest, integrity & download tests
 ```
 
 ---
@@ -98,6 +101,23 @@ python -m venv .venv
 # Install dependencies
 pip install -r requirements.txt
 ```
+
+### 2. Download Model Checkpoint Weights
+
+Model weights are versioned in GitHub Releases and verified against cryptographic SHA-256 checksums in `models/manifest.json`. Download the recommended FP32 model checkpoint:
+
+```powershell
+# Download recommended FP32 fine-tuned model checkpoint (~514 MB)
+python src/download_weights.py --variant fp32
+
+# (Optional) Download INT8 quantized model for lightweight CPU deployment (~392 MB)
+python src/download_weights.py --variant int8
+
+# (Optional) Verify local model checkpoint integrity
+python src/download_weights.py --verify --variant all
+```
+
+*Note: If weights have not been downloaded yet, the Streamlit web application (`app.py`) will automatically display a notice with a one-click download button upon launch.*
 
 ---
 
