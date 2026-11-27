@@ -14,9 +14,9 @@ import torch
 from transformers import AutoConfig, AutoModelForTokenClassification, AutoTokenizer
 
 try:
-    from entity_extractor import PersonalInformationDetector
+    from entity_extractor import PersonalInformationDetector, ModelCheckpointNotFoundError
 except ImportError:
-    from src.entity_extractor import PersonalInformationDetector
+    from src.entity_extractor import PersonalInformationDetector, ModelCheckpointNotFoundError
 
 DEFAULT_FP32_PATH = Path("models/malaysian_ner_distilbert_multilingual")
 DEFAULT_INT8_PATH = Path("models/malaysian_ner_distilbert_multilingual_int8")
@@ -30,17 +30,28 @@ class QuantizedNERPipeline:
         model_dir: Path = DEFAULT_INT8_PATH,
         base_model_dir: Path = DEFAULT_FP32_PATH,
     ) -> None:
+        weights_path = model_dir / "pytorch_model.bin"
+        if not weights_path.exists():
+            raise ModelCheckpointNotFoundError(
+                f"Quantized INT8 weights not found at '{weights_path}'.\n"
+                f"To restore INT8 weights, execute:\n"
+                f"    python src/download_weights.py --variant int8"
+            )
+
         self.tokenizer = AutoTokenizer.from_pretrained(model_dir)
         self.config = AutoConfig.from_pretrained(model_dir)
 
-        base_model = AutoModelForTokenClassification.from_pretrained(base_model_dir)
+        # If full FP32 weights exist, initialize from them; otherwise initialize from config
+        fp32_safetensors = base_model_dir / "model.safetensors"
+        fp32_bin = base_model_dir / "pytorch_model.bin"
+        if (fp32_safetensors.exists() or fp32_bin.exists()):
+            base_model = AutoModelForTokenClassification.from_pretrained(base_model_dir)
+        else:
+            base_model = AutoModelForTokenClassification.from_config(self.config)
+
         self.model = torch.quantization.quantize_dynamic(
             base_model, {torch.nn.Linear}, dtype=torch.qint8
         )
-        weights_path = model_dir / "pytorch_model.bin"
-        if not weights_path.exists():
-            raise FileNotFoundError(f"Quantized weights not found at {weights_path}")
-
         self.model.load_state_dict(torch.load(weights_path, map_location="cpu"))
         self.model.eval()
 

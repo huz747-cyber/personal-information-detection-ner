@@ -9,7 +9,7 @@ Author: AI/ML Club
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 import torch
 from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
 
@@ -53,6 +53,48 @@ DEFAULT_LABEL_MAP: Dict[str, str] = {
 
 # The target entity types for personal information detection
 TARGET_ENTITIES = {"PERSON", "ORGANIZATION", "LOCATION", "MYKAD", "PHONE", "POSTCODE"}
+
+
+class ModelCheckpointNotFoundError(FileNotFoundError):
+    """Raised when fine-tuned model checkpoint weights are missing from the filesystem."""
+    pass
+
+
+def check_model_weights_available(
+    model_type: str = "fp32",
+    model_dir: Optional[Path] = None,
+) -> Tuple[bool, Optional[str]]:
+    """Check if fine-tuned model checkpoint binary weights are present.
+
+    Args:
+        model_type: 'fp32' or 'int8'
+        model_dir: Specific directory to inspect, or None for canonical paths.
+
+    Returns:
+        (is_available, error_message_or_none)
+    """
+    m_type = model_type.lower()
+    if m_type == "int8":
+        target_dir = Path(model_dir) if model_dir else Path("models/malaysian_ner_distilbert_multilingual_int8")
+        weights_file = target_dir / "pytorch_model.bin"
+        if not weights_file.exists():
+            return (
+                False,
+                f"Fine-tuned INT8 weights not found at '{weights_file}'. "
+                f"Run 'python src/download_weights.py --variant int8' to restore model weights."
+            )
+        return (True, None)
+    else:
+        target_dir = Path(model_dir) if model_dir else Path("models/malaysian_ner_distilbert_multilingual")
+        safetensors_file = target_dir / "model.safetensors"
+        bin_file = target_dir / "pytorch_model.bin"
+        if not safetensors_file.exists() and not bin_file.exists():
+            return (
+                False,
+                f"Fine-tuned FP32 weights not found at '{safetensors_file}'. "
+                f"Run 'python src/download_weights.py --variant fp32' to restore model weights."
+            )
+        return (True, None)
 
 
 class PersonalInformationDetector:
@@ -324,13 +366,24 @@ def create_detector(
 
     Returns:
         Configured PersonalInformationDetector instance.
+
+    Raises:
+        ModelCheckpointNotFoundError: If model weights are missing from the local filesystem.
     """
     default_fp32 = Path("models/malaysian_ner_distilbert_multilingual")
     default_int8 = Path("models/malaysian_ner_distilbert_multilingual_int8")
 
     if model_type.lower() == "int8":
         int8_path = Path(model_path) if model_path else default_int8
-        fp32_base = default_fp32 if default_fp32.exists() else Path("dslim/distilbert-NER")
+        if model_path is None:
+            available, err_msg = check_model_weights_available("int8", int8_path)
+            if not available:
+                raise ModelCheckpointNotFoundError(
+                    f"{err_msg}\n"
+                    f"To restore INT8 weights, execute:\n"
+                    f"    python src/download_weights.py --variant int8"
+                )
+
         try:
             from quantized_detector import QuantizedPersonalInformationDetector
         except ImportError:
@@ -338,7 +391,7 @@ def create_detector(
 
         return QuantizedPersonalInformationDetector(
             model_dir=int8_path,
-            base_model_dir=fp32_base,
+            base_model_dir=default_fp32,
             confidence_threshold=confidence_threshold,
             enable_patronymic_stitching=enable_patronymic_stitching,
             enable_hybrid=enable_hybrid,
@@ -349,10 +402,15 @@ def create_detector(
     # FP32 model resolution
     if model_path:
         resolved_model = model_path
-    elif default_fp32.exists():
-        resolved_model = str(default_fp32)
     else:
-        resolved_model = "dslim/distilbert-NER"
+        available, err_msg = check_model_weights_available("fp32", default_fp32)
+        if not available:
+            raise ModelCheckpointNotFoundError(
+                f"{err_msg}\n"
+                f"To restore FP32 weights, execute:\n"
+                f"    python src/download_weights.py --variant fp32"
+            )
+        resolved_model = str(default_fp32)
 
     return PersonalInformationDetector(
         model_name=resolved_model,

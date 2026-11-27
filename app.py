@@ -29,7 +29,13 @@ if str(SRC_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.entity_extractor import PersonalInformationDetector, create_detector
+from src.entity_extractor import (
+    PersonalInformationDetector,
+    create_detector,
+    ModelCheckpointNotFoundError,
+    check_model_weights_available,
+)
+from src.download_weights import download_variant
 from src.document_parser import parse_document
 from src.ui_components import (
     render_highlighted_html,
@@ -223,15 +229,42 @@ def main() -> None:
         help="Formatting pattern used to replace sensitive text spans.",
     )
 
-    # Load Detector
-    with st.spinner("Initializing Phase 6 Hybrid NER Engine..."):
-        detector = load_cached_detector(
-            model_type=model_type,
-            confidence_threshold=confidence_threshold,
-            enable_hybrid=enable_hybrid,
-            enable_patronymic_stitching=enable_stitching,
-            include_structured_pii=include_structured_pii,
+    # Check weights availability before loading
+    weights_available, weights_err = check_model_weights_available(model_type)
+    if not weights_available:
+        st.error(f"⚠️ **Model Checkpoint Missing ({model_type.upper()})**")
+        st.info(
+            f"{weights_err}\n\n"
+            f"**To restore model weights, execute this command in PowerShell / Terminal:**\n\n"
+            f"```powershell\npython src/download_weights.py --variant {model_type}\n```"
         )
+        col_dl, col_space = st.columns([2, 3])
+        with col_dl:
+            if st.button(f"⬇️ Download & Restore {model_type.upper()} Weights Now", type="primary"):
+                with st.spinner(f"Downloading and verifying {model_type.upper()} weights from release..."):
+                    success = download_variant(model_type, quiet=True)
+                    if success:
+                        st.success(f"{model_type.upper()} weights successfully downloaded and verified!")
+                        st.cache_resource.clear()
+                        st.rerun()
+                    else:
+                        st.error(f"Download failed. Check your internet connection or verify release assets.")
+        st.stop()
+
+    # Load Detector
+    try:
+        with st.spinner("Initializing Phase 6 Hybrid NER Engine..."):
+            detector = load_cached_detector(
+                model_type=model_type,
+                confidence_threshold=confidence_threshold,
+                enable_hybrid=enable_hybrid,
+                enable_patronymic_stitching=enable_stitching,
+                include_structured_pii=include_structured_pii,
+            )
+    except ModelCheckpointNotFoundError as err:
+        st.error(f"⚠️ **Model Checkpoint Error**: {err}")
+        st.info(f"Run: `python src/download_weights.py --variant {model_type}`")
+        st.stop()
 
     # -------------------------------------------------------------
     # Main Application Interface

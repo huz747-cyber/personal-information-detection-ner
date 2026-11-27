@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0",
+  "model_version": "v1.0.0",
+  "base_model": "distilbert-base-multilingual-cased",
+  "training_date": "2026-11-21",
+  "release_tag": "v1.0.0",
+  "release_url_base": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0",
+  "variants": {
+    "fp32": {
+      "name": "malaysian_ner_distilbert_multilingual",
+      "description": "Fine-tuned multilingual DistilBERT model for Malaysian PII NER (FP32 precision)",
+      "target_directory": "models/malaysian_ner_distilbert_multilingual",
+      "primary_weights": "model.safetensors",
+      "recommended": true,
+      "files": [
+        {
+          "filename": "model.safetensors",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual/model.safetensors",
+          "size_bytes": 538970204,
+          "sha256": "5c34d6c337f5c8ec40273d31608135eda0deee26f1e977f8c83e8a69e660518e",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/model.safetensors",
+          "required": true
+        },
+        {
+          "filename": "tokenizer.json",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual/tokenizer.json",
+          "size_bytes": 2919460,
+          "sha256": "68376ce5e989db0c0bdb282422a99e12e449c1f97a1a18daf705626db0d57b83",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/tokenizer.json",
+          "required": true
+        },
+        {
+          "filename": "config.json",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual/config.json",
+          "size_bytes": 997,
+          "sha256": "4cebd63dcff1c1415dda6a1197c923ea35feb85d65bc143eb22fa0c7299c1ba8",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/config.json",
+          "required": true
+        },
+        {
+          "filename": "tokenizer_config.json",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual/tokenizer_config.json",
+          "size_bytes": 367,
+          "sha256": "55f686f3c1111e477bcd12bd9736d6b554fa2e3f94f1c3fbd2c16c467cdbf0eb",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/tokenizer_config.json",
+          "required": true
+        }
+      ],
+      "bundle": {
+        "filename": "malaysian_ner_distilbert_multilingual_fp32.tar.gz",
+        "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/malaysian_ner_distilbert_multilingual_fp32.tar.gz"
+      }
+    },
+    "int8": {
+      "name": "malaysian_ner_distilbert_multilingual_int8",
+      "description": "Dynamic INT8 quantized fine-tuned multilingual DistilBERT model for fast CPU inference",
+      "target_directory": "models/malaysian_ner_distilbert_multilingual_int8",
+      "primary_weights": "pytorch_model.bin",
+      "recommended": false,
+      "files": [
+        {
+          "filename": "pytorch_model.bin",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual_int8/pytorch_model.bin",
+          "size_bytes": 411610083,
+          "sha256": "72a76b379759d647f2e1cd76ab976a12021e790ade2f32b449f223b8d0b59983",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/pytorch_model.bin",
+          "required": true
+        },
+        {
+          "filename": "tokenizer.json",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual_int8/tokenizer.json",
+          "size_bytes": 2919460,
+          "sha256": "68376ce5e989db0c0bdb282422a99e12e449c1f97a1a18daf705626db0d57b83",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/tokenizer.json",
+          "required": true
+        },
+        {
+          "filename": "config.json",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual_int8/config.json",
+          "size_bytes": 997,
+          "sha256": "4cebd63dcff1c1415dda6a1197c923ea35feb85d65bc143eb22fa0c7299c1ba8",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/config.json",
+          "required": true
+        },
+        {
+          "filename": "tokenizer_config.json",
+          "relative_path": "models/malaysian_ner_distilbert_multilingual_int8/tokenizer_config.json",
+          "size_bytes": 478,
+          "sha256": "fd556e2f2de615ba4c203c24ddfd8b05da0561098a7c8ecf65be10148db0353d",
+          "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/tokenizer_config_int8.json",
+          "required": true
+        }
+      ],
+      "bundle": {
+        "filename": "malaysian_ner_distilbert_multilingual_int8.tar.gz",
+        "download_url": "https://github.com/huz747-cyber/personal-information-detection-ner/releases/download/v1.0.0/malaysian_ner_distilbert_multilingual_int8.tar.gz"
+      }
+    }
+  }
+}

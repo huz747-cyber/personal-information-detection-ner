@@ -25,7 +25,8 @@ venv.bak/
 *.bin
 *.safetensors
 *.onnx
-models/
+models/*
+!models/manifest.json
 checkpoints/
 results/
 runs/

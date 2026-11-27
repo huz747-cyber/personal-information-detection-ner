@@ -36,9 +36,17 @@ from typing import Any, Dict, List, Optional, Set
 
 # Allow direct script execution from repository root or src folder
 try:
-    from entity_extractor import PersonalInformationDetector, create_detector
+    from entity_extractor import (
+        PersonalInformationDetector,
+        create_detector,
+        ModelCheckpointNotFoundError,
+    )
 except ImportError:
-    from src.entity_extractor import PersonalInformationDetector, create_detector
+    from src.entity_extractor import (
+        PersonalInformationDetector,
+        create_detector,
+        ModelCheckpointNotFoundError,
+    )
 
 try:
     from document_parser import parse_document
@@ -231,14 +239,18 @@ def main() -> None:
     model_path = None if args.model == "auto" else args.model
 
     # Initialize the detector via factory
-    detector = create_detector(
-        model_type=args.model_type,
-        model_path=model_path,
-        confidence_threshold=args.threshold,
-        enable_patronymic_stitching=not args.no_stitching,
-        enable_hybrid=not args.no_hybrid,
-        include_structured_pii=not args.no_structured_pii,
-    )
+    try:
+        detector = create_detector(
+            model_type=args.model_type,
+            model_path=model_path,
+            confidence_threshold=args.threshold,
+            enable_patronymic_stitching=not args.no_stitching,
+            enable_hybrid=not args.no_hybrid,
+            include_structured_pii=not args.no_structured_pii,
+        )
+    except ModelCheckpointNotFoundError as err:
+        print(f"\n[ERROR] Model Checkpoint Unavailable:\n{err}\n", file=sys.stderr)
+        sys.exit(1)
 
     # 1. Interactive session
     if args.interactive:
