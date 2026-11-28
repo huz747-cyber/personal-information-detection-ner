@@ -205,6 +205,12 @@ def download_file(
             headers.pop("Range", None)
             req = urllib.request.Request(url, headers=headers)
             resp = urllib.request.urlopen(req, timeout=30)
+        elif e.code == 404:
+            raise ModelDistributionError(
+                f"HTTP 404 Not Found at release URL: {url}\n"
+                f"Ensure GitHub Release 'v1.0.0' has been published with '{dest_path.name}' attached, "
+                f"or restore from a local copy using: python src/download_weights.py --source-dir <path>"
+            ) from e
         else:
             raise
 

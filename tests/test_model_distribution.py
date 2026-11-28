@@ -34,6 +34,7 @@ from download_weights import (  # noqa: E402
 )
 from entity_extractor import (  # noqa: E402
     ModelCheckpointNotFoundError,
+    PersonalInformationDetector,
     check_model_weights_available,
     create_detector,
 )
@@ -239,37 +240,102 @@ class TestDownloaderOperations:
 class TestModelLoaderSafety:
     """Verifies that missing checkpoints raise ModelCheckpointNotFoundError and never fall back silently."""
 
-    def test_check_model_weights_available_real(self) -> None:
-        fp32_avail, err_fp32 = check_model_weights_available("fp32")
+    def test_check_model_weights_available_real_with_checksum(self) -> None:
+        fp32_avail, err_fp32 = check_model_weights_available("fp32", verify_checksum=True)
         assert fp32_avail is True
         assert err_fp32 is None
 
-        int8_avail, err_int8 = check_model_weights_available("int8")
+        int8_avail, err_int8 = check_model_weights_available("int8", verify_checksum=True)
         assert int8_avail is True
         assert err_int8 is None
 
-    def test_check_model_weights_missing_dir(self) -> None:
+    def test_missing_model_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            empty_path = Path(tmpdir) / "nonexistent"
+            empty_path = Path(tmpdir) / "nonexistent_dir"
             avail, err = check_model_weights_available("fp32", model_dir=empty_path)
             assert avail is False
-            assert "Fine-tuned FP32 weights not found" in err
+            assert "model directory not found" in err
             assert "python src/download_weights.py --variant fp32" in err
 
-    def test_create_detector_raises_on_missing_fp32(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            fake_model_dir = Path(tmpdir) / "missing_fp32"
-            fake_model_dir.mkdir()
-            # Only put a dummy file, no safetensors
-            (fake_model_dir / "config.json").write_text("{}")
+            with pytest.raises(ModelCheckpointNotFoundError) as exc_info:
+                PersonalInformationDetector(model_name=str(empty_path))
+            assert "model directory not found" in str(exc_info.value)
 
-            with patch("entity_extractor.check_model_weights_available", return_value=(False, "Weights missing")):
-                with pytest.raises(ModelCheckpointNotFoundError) as exc_info:
-                    create_detector(model_type="fp32")
-                assert "Weights missing" in str(exc_info.value)
+    def test_missing_model_safetensors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            partial_dir = Path(tmpdir) / "malaysian_ner_distilbert_multilingual"
+            partial_dir.mkdir()
+            (partial_dir / "config.json").write_text("{\"id2label\": {\"0\": \"O\"}}")
+            (partial_dir / "tokenizer_config.json").write_text("{}")
+            (partial_dir / "tokenizer.json").write_text("{}")
+
+            avail, err = check_model_weights_available("fp32", model_dir=partial_dir)
+            assert avail is False
+            assert "Fine-tuned FP32 weights not found" in err
+
+            with pytest.raises(ModelCheckpointNotFoundError) as exc_info:
+                PersonalInformationDetector(model_name=str(partial_dir))
+            assert "Fine-tuned FP32 weights not found" in str(exc_info.value)
+
+    def test_invalid_checksum_rejected_by_loader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            corrupt_dir = Path(tmpdir) / "malaysian_ner_distilbert_multilingual"
+            corrupt_dir.mkdir()
+            (corrupt_dir / "config.json").write_text("{\"id2label\": {\"0\": \"O\"}}")
+            (corrupt_dir / "tokenizer_config.json").write_text("{}")
+            (corrupt_dir / "tokenizer.json").write_text("{}")
+            (corrupt_dir / "model.safetensors").write_bytes(b"invalid_corrupt_weights")
+
+            avail, err = check_model_weights_available("fp32", model_dir=corrupt_dir, verify_checksum=True)
+            assert avail is False
+            assert "SHA-256 checksum mismatch" in err
+
+    def test_rejects_untuned_base_multilingual_substitution(self) -> None:
+        with pytest.raises(ModelCheckpointNotFoundError) as exc_info:
+            create_detector(model_type="fp32", model_path="distilbert-base-multilingual-cased")
+        assert "Cannot substitute untuned 'distilbert-base-multilingual-cased'" in str(exc_info.value)
+
+    def test_create_detector_raises_on_missing_fp32(self) -> None:
+        with patch("entity_extractor.check_model_weights_available", return_value=(False, "Weights missing")):
+            with pytest.raises(ModelCheckpointNotFoundError) as exc_info:
+                create_detector(model_type="fp32")
+            assert "Weights missing" in str(exc_info.value)
 
     def test_create_detector_raises_on_missing_int8(self) -> None:
         with patch("entity_extractor.check_model_weights_available", return_value=(False, "INT8 missing")):
             with pytest.raises(ModelCheckpointNotFoundError) as exc_info:
                 create_detector(model_type="int8")
             assert "INT8 missing" in str(exc_info.value)
+
+    def test_successful_detector_initialization_and_redaction(self) -> None:
+        detector = create_detector(model_type="fp32")
+        assert len(detector.tokenizer) > 100000
+        sample = "Ahmad Faiz bin Zulkifli (950315-10-5231) bekerja di Kuala Lumpur."
+        entities = detector.detect(sample)
+        labels = {e["label"] for e in entities}
+        assert "PERSON" in labels
+        assert "MYKAD" in labels
+        assert "LOCATION" in labels
+        redacted = detector.redact(sample, entities=entities)
+        assert "[PERSON]" in redacted
+        assert "[MYKAD]" in redacted
+        assert "[LOCATION]" in redacted
+
+    def test_streamlit_startup_valid_and_missing_checkpoint(self) -> None:
+        from streamlit.testing.v1 import AppTest
+
+        # 1. Valid checkpoint startup
+        at_valid = AppTest.from_file(str(REPO_ROOT / "app.py"), default_timeout=30)
+        at_valid.run()
+        assert not at_valid.exception, f"Unexpected exception during valid startup: {at_valid.exception}"
+
+        # 2. Simulated missing checkpoint startup
+        with patch(
+            "src.entity_extractor.check_model_weights_available",
+            return_value=(False, "Fine-tuned FP32 weights not found at 'models/malaysian_ner_distilbert_multilingual/model.safetensors'."),
+        ):
+            at_missing = AppTest.from_file(str(REPO_ROOT / "app.py"), default_timeout=30)
+            at_missing.run()
+            assert not at_missing.exception, f"Unexpected exception during missing checkpoint startup: {at_missing.exception}"
+            assert len(at_missing.error) > 0
+            assert "Fine-Tuned Model Checkpoint Missing" in at_missing.error[0].value

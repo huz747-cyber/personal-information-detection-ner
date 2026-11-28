@@ -34,6 +34,8 @@ from src.entity_extractor import (
     create_detector,
     ModelCheckpointNotFoundError,
     check_model_weights_available,
+    EXPECTED_FP32_SHA256,
+    EXPECTED_INT8_SHA256,
 )
 from src.download_weights import download_variant
 from src.document_parser import parse_document
@@ -232,23 +234,55 @@ def main() -> None:
     # Check weights availability before loading
     weights_available, weights_err = check_model_weights_available(model_type)
     if not weights_available:
-        st.error(f"⚠️ **Model Checkpoint Missing ({model_type.upper()})**")
-        st.info(
-            f"{weights_err}\n\n"
-            f"**To restore model weights, execute this command in PowerShell / Terminal:**\n\n"
-            f"```powershell\npython src/download_weights.py --variant {model_type}\n```"
+        expected_sha = EXPECTED_FP32_SHA256.upper() if model_type == "fp32" else EXPECTED_INT8_SHA256.upper()
+        st.error(
+            f"⚠️ **Fine-Tuned Model Checkpoint Missing ({model_type.upper()})**\n\n"
+            f"The fine-tuned Malaysian NER model weights are not present on this machine. "
+            f"The application refuses to silently substitute an untuned base model.\n\n"
+            f"**Diagnostic:** {weights_err}"
         )
-        col_dl, col_space = st.columns([2, 3])
+        st.info(
+            f"**Expected {model_type.upper()} SHA-256:** `{expected_sha}`\n\n"
+            f"**Option 1 — Restore via Terminal / PowerShell:**\n"
+            f"```powershell\n"
+            f"python src/download_weights.py --variant {model_type}\n"
+            f"```\n"
+            f"**Option 2 — Restore from a Local Folder / USB Drive:**\n"
+            f"```powershell\n"
+            f"python src/download_weights.py --variant {model_type} --source-dir \"C:\\path\\to\\checkpoint_folder\"\n"
+            f"```"
+        )
+        col_dl, col_local = st.columns(2)
         with col_dl:
-            if st.button(f"⬇️ Download & Restore {model_type.upper()} Weights Now", type="primary"):
-                with st.spinner(f"Downloading and verifying {model_type.upper()} weights from release..."):
+            if st.button(f"⬇️ Download & Restore {model_type.upper()} Weights (GitHub Release)", type="primary"):
+                with st.spinner(f"Downloading and verifying {model_type.upper()} weights (SHA-256 checked)..."):
                     success = download_variant(model_type, quiet=True)
                     if success:
                         st.success(f"{model_type.upper()} weights successfully downloaded and verified!")
                         st.cache_resource.clear()
                         st.rerun()
                     else:
-                        st.error(f"Download failed. Check your internet connection or verify release assets.")
+                        st.error(
+                            "Download from GitHub Release failed. Ensure Release 'v1.0.0' is published and reachable, "
+                            "or restore from a local directory using Option 2."
+                        )
+        with col_local:
+            local_src = st.text_input(
+                "Or enter local folder / USB path containing checkpoint weights:",
+                placeholder="e.g. D:\\ner_backup",
+            )
+            if st.button(f"📂 Restore & Verify {model_type.upper()} from Local Path"):
+                if not local_src.strip():
+                    st.warning("Please enter a valid directory path first.")
+                else:
+                    with st.spinner(f"Copying and verifying {model_type.upper()} weights (SHA-256 checked)..."):
+                        success = download_variant(model_type, source_dir=Path(local_src.strip()), quiet=True)
+                        if success:
+                            st.success(f"{model_type.upper()} weights verified and restored from local path!")
+                            st.cache_resource.clear()
+                            st.rerun()
+                        else:
+                            st.error("Local restoration failed. Check that the folder contains valid checkpoint weights matching the expected SHA-256.")
         st.stop()
 
     # Load Detector

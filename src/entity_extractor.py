@@ -9,6 +9,7 @@ Author: AI/ML Club
 """
 
 from pathlib import Path
+import hashlib
 from typing import Any, Dict, List, Optional, Set, Tuple
 import torch
 from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
@@ -55,46 +56,98 @@ DEFAULT_LABEL_MAP: Dict[str, str] = {
 TARGET_ENTITIES = {"PERSON", "ORGANIZATION", "LOCATION", "MYKAD", "PHONE", "POSTCODE"}
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_FP32_MODEL_DIR = REPO_ROOT / "models" / "malaysian_ner_distilbert_multilingual"
+DEFAULT_INT8_MODEL_DIR = REPO_ROOT / "models" / "malaysian_ner_distilbert_multilingual_int8"
+EXPECTED_FP32_SHA256 = "5c34d6c337f5c8ec40273d31608135eda0deee26f1e977f8c83e8a69e660518e"
+EXPECTED_INT8_SHA256 = "72a76b379759d647f2e1cd76ab976a12021e790ade2f32b449f223b8d0b59983"
+
+
 class ModelCheckpointNotFoundError(FileNotFoundError):
-    """Raised when fine-tuned model checkpoint weights are missing from the filesystem."""
+    """Raised when fine-tuned model checkpoint weights are missing or corrupted."""
     pass
+
+
+def _resolve_default_model_dir(model_type: str = "fp32") -> Path:
+    """Resolve canonical local model directory across working directories."""
+    if model_type.lower() == "int8":
+        rel = Path("models/malaysian_ner_distilbert_multilingual_int8")
+        return rel if rel.exists() else DEFAULT_INT8_MODEL_DIR
+    rel = Path("models/malaysian_ner_distilbert_multilingual")
+    return rel if rel.exists() else DEFAULT_FP32_MODEL_DIR
 
 
 def check_model_weights_available(
     model_type: str = "fp32",
     model_dir: Optional[Path] = None,
+    verify_checksum: bool = False,
 ) -> Tuple[bool, Optional[str]]:
-    """Check if fine-tuned model checkpoint binary weights are present.
+    """Check if fine-tuned model checkpoint directory, metadata, and binary weights are present.
 
     Args:
         model_type: 'fp32' or 'int8'
         model_dir: Specific directory to inspect, or None for canonical paths.
+        verify_checksum: Whether to compute and validate SHA-256 checksum of binary weights.
 
     Returns:
         (is_available, error_message_or_none)
     """
     m_type = model_type.lower()
+    target_dir = Path(model_dir) if model_dir is not None else _resolve_default_model_dir(m_type)
+
+    if not target_dir.exists() or not target_dir.is_dir():
+        return (
+            False,
+            f"Fine-tuned {m_type.upper()} model directory not found at '{target_dir}'. "
+            f"Run 'python src/download_weights.py --variant {m_type}' to restore model weights."
+        )
+
     if m_type == "int8":
-        target_dir = Path(model_dir) if model_dir else Path("models/malaysian_ner_distilbert_multilingual_int8")
         weights_file = target_dir / "pytorch_model.bin"
-        if not weights_file.exists():
+        if not weights_file.exists() or weights_file.stat().st_size == 0:
             return (
                 False,
                 f"Fine-tuned INT8 weights not found at '{weights_file}'. "
                 f"Run 'python src/download_weights.py --variant int8' to restore model weights."
             )
-        return (True, None)
+        expected_sha = EXPECTED_INT8_SHA256
     else:
-        target_dir = Path(model_dir) if model_dir else Path("models/malaysian_ner_distilbert_multilingual")
         safetensors_file = target_dir / "model.safetensors"
         bin_file = target_dir / "pytorch_model.bin"
-        if not safetensors_file.exists() and not bin_file.exists():
+        has_safetensors = safetensors_file.exists() and safetensors_file.stat().st_size > 0
+        has_bin = bin_file.exists() and bin_file.stat().st_size > 0
+        if not has_safetensors and not has_bin:
             return (
                 False,
                 f"Fine-tuned FP32 weights not found at '{safetensors_file}'. "
                 f"Run 'python src/download_weights.py --variant fp32' to restore model weights."
             )
-        return (True, None)
+        weights_file = safetensors_file if has_safetensors else bin_file
+        expected_sha = EXPECTED_FP32_SHA256
+
+    for req_file in ("config.json", "tokenizer_config.json", "tokenizer.json"):
+        req_path = target_dir / req_file
+        if not req_path.exists() or req_path.stat().st_size == 0:
+            return (
+                False,
+                f"Required model file '{req_file}' not found in '{target_dir}'. "
+                f"Run 'python src/download_weights.py --variant {m_type}' to restore model files."
+            )
+
+    if verify_checksum:
+        h = hashlib.sha256()
+        with open(weights_file, "rb") as f:
+            while chunk := f.read(1024 * 1024):
+                h.update(chunk)
+        actual_sha = h.hexdigest().lower()
+        if actual_sha != expected_sha:
+            return (
+                False,
+                f"SHA-256 checksum mismatch for '{weights_file}': expected {expected_sha}, got {actual_sha}. "
+                f"Run 'python src/download_weights.py --variant {m_type} --force' to restore valid weights."
+            )
+
+    return (True, None)
 
 
 class PersonalInformationDetector:
@@ -146,9 +199,31 @@ class PersonalInformationDetector:
         else:
             self.device = device
 
+        # Pre-check local checkpoint directories before invoking HuggingFace from_pretrained
+        model_path_obj = Path(model_name)
+        is_local_checkpoint = (
+            model_path_obj.exists()
+            or "malaysian_ner_distilbert" in str(model_name)
+            or str(model_name).startswith(("models/", "models\\", "./", ".\\"))
+            or model_path_obj.is_absolute()
+        )
+        if is_local_checkpoint:
+            inferred_type = "int8" if "int8" in str(model_name).lower() else "fp32"
+            available, err_msg = check_model_weights_available(inferred_type, model_path_obj)
+            if not available:
+                raise ModelCheckpointNotFoundError(err_msg)
+
         print(f"[*] Loading NER model '{model_name}' on {'GPU' if self.device >= 0 else 'CPU'}...")
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-        self.model = AutoModelForTokenClassification.from_pretrained(model_name)
+        try:
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+            self.model = AutoModelForTokenClassification.from_pretrained(model_name)
+        except OSError as exc:
+            if "model.safetensors" in str(exc) or "pytorch_model.bin" in str(exc):
+                raise ModelCheckpointNotFoundError(
+                    f"Fine-tuned model weights missing in '{model_name}': {exc}\n"
+                    f"Run 'python src/download_weights.py --variant fp32' to restore model weights."
+                ) from exc
+            raise
 
         # aggregation_strategy="simple" merges B- and I- subword tokens into
         # whole-word/multi-word entities with character start/end offsets.
@@ -370,19 +445,24 @@ def create_detector(
     Raises:
         ModelCheckpointNotFoundError: If model weights are missing from the local filesystem.
     """
-    default_fp32 = Path("models/malaysian_ner_distilbert_multilingual")
-    default_int8 = Path("models/malaysian_ner_distilbert_multilingual_int8")
+    default_fp32 = _resolve_default_model_dir("fp32")
+    default_int8 = _resolve_default_model_dir("int8")
+
+    if model_path and str(model_path).strip() == "distilbert-base-multilingual-cased":
+        raise ModelCheckpointNotFoundError(
+            "Cannot substitute untuned 'distilbert-base-multilingual-cased' for the fine-tuned Malaysian NER model. "
+            "Run 'python src/download_weights.py --variant fp32' to restore the fine-tuned checkpoint."
+        )
 
     if model_type.lower() == "int8":
         int8_path = Path(model_path) if model_path else default_int8
-        if model_path is None:
-            available, err_msg = check_model_weights_available("int8", int8_path)
-            if not available:
-                raise ModelCheckpointNotFoundError(
-                    f"{err_msg}\n"
-                    f"To restore INT8 weights, execute:\n"
-                    f"    python src/download_weights.py --variant int8"
-                )
+        available, err_msg = check_model_weights_available("int8", int8_path)
+        if not available:
+            raise ModelCheckpointNotFoundError(
+                f"{err_msg}\n"
+                f"To restore INT8 weights, execute:\n"
+                f"    python src/download_weights.py --variant int8"
+            )
 
         try:
             from quantized_detector import QuantizedPersonalInformationDetector
