@@ -78,6 +78,51 @@ def format_bytes(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
+def _file_matches_spec(
+    target: Path,
+    rel_path: str,
+    expected_size: Optional[int],
+    expected_sha256: str,
+    quick: bool = False,
+) -> Tuple[bool, Optional[str]]:
+    """Validate file size and SHA-256, allowing CRLF/LF invariance for JSON metadata files."""
+    actual_size = target.stat().st_size
+    exp_sha = (expected_sha256 or "").lower()
+    is_json_text = target.suffix.lower() == ".json"
+
+    if expected_size is not None and actual_size == expected_size:
+        if quick or not exp_sha:
+            return True, None
+        actual_sha = compute_sha256(target)
+        if actual_sha == exp_sha:
+            return True, None
+
+    if is_json_text and exp_sha:
+        raw = target.read_bytes()
+        lf_bytes = raw.replace(b"\r\n", b"\n")
+        crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+        for candidate in (lf_bytes, crlf_bytes):
+            if (expected_size is None or len(candidate) == expected_size) and (
+                hashlib.sha256(candidate).hexdigest().lower() == exp_sha
+            ):
+                return True, None
+
+    if expected_size is not None and actual_size != expected_size:
+        return (
+            False,
+            f"Size mismatch for {rel_path}: expected {expected_size} bytes ({format_bytes(expected_size)}), "
+            f"got {actual_size} bytes ({format_bytes(actual_size)})",
+        )
+
+    actual_sha256 = compute_sha256(target)
+    return (
+        False,
+        f"SHA-256 mismatch for {rel_path}:\n"
+        f"  Expected: {exp_sha}\n"
+        f"  Got:      {actual_sha256}",
+    )
+
+
 def verify_checkpoint(
     variant: str,
     manifest: Optional[Dict[str, Any]] = None,
@@ -115,22 +160,15 @@ def verify_checkpoint(
             errors.append(f"Missing file: {rel_path}")
             continue
 
-        actual_size = target.stat().st_size
-        if expected_size is not None and actual_size != expected_size:
-            errors.append(
-                f"Size mismatch for {rel_path}: expected {expected_size} bytes ({format_bytes(expected_size)}), "
-                f"got {actual_size} bytes ({format_bytes(actual_size)})"
-            )
-            continue
-
-        if not quick and expected_sha256:
-            actual_sha256 = compute_sha256(target)
-            if actual_sha256 != expected_sha256:
-                errors.append(
-                    f"SHA-256 mismatch for {rel_path}:\n"
-                    f"  Expected: {expected_sha256}\n"
-                    f"  Got:      {actual_sha256}"
-                )
+        matched, err_msg = _file_matches_spec(
+            target=target,
+            rel_path=rel_path,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
+            quick=quick,
+        )
+        if not matched and err_msg:
+            errors.append(err_msg)
 
     return (len(errors) == 0), errors
 
@@ -346,11 +384,11 @@ def download_variant(
 
         # Check if individual file is already valid
         if not force and dest_path.exists():
-            if dest_path.stat().st_size == expected_size:
-                if compute_sha256(dest_path) == expected_sha256.lower():
-                    if not quiet:
-                        print(f"[skip] {dest_path.name} is already present and matches SHA-256.")
-                    continue
+            matched, _ = _file_matches_spec(dest_path, rel_path, expected_size, expected_sha256, quick=False)
+            if matched:
+                if not quiet:
+                    print(f"[skip] {dest_path.name} is already present and matches SHA-256.")
+                continue
 
         # Determine download URL or local source
         local_src_file: Optional[Path] = None

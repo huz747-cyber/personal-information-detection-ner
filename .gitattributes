@@ -1,0 +1,7 @@
+# Preserve exact byte-for-byte integrity of model metadata and tokenizers across OS line-ending configs
+models/**/tokenizer.json -text
+models/**/config.json -text
+models/**/tokenizer_config.json -text
+models/manifest.json -text
+*.safetensors binary
+*.bin binary
